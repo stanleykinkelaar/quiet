@@ -34,7 +34,7 @@ global-hotkey = "0.9.0"
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"
 image = { version = "0.25", default-features = false, features = ["png"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
 
 # StatusNotifierItem over D-Bus, without GTK. Waybar, KDE and most panels show it.
 [target.'cfg(target_os = "linux")'.dependencies]
