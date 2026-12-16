@@ -53,13 +53,13 @@ mod imp {
 
             let (open_id, quit_id) = (open.id().clone(), quit.id().clone());
             let tx = sender.clone();
-            MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
                 if event.id == open_id {
                     tx.try_send(SystemEvent::Open).ok();
                 } else if event.id == quit_id {
                     tx.try_send(SystemEvent::Quit).ok();
                 }
-            }));
+            })));
             let tx = sender.clone();
             TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
                 if let TrayIconEvent::Click {

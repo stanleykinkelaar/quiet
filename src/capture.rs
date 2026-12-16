@@ -23,6 +23,12 @@ pub fn bind_keys(cx: &mut App) {
 struct CaptureWindow(Option<AnyWindowHandle>);
 impl Global for CaptureWindow {}
 
+/// Set while the capture window is opening. GPUI opens windows
+/// asynchronously, so pressing the shortcut again in that time would open
+/// a second one.
+struct CaptureOpening(bool);
+impl Global for CaptureOpening {}
+
 /// Text typed but not saved. Clicking away or pressing the shortcut again
 /// keeps it for the next capture; Enter and Esc clear it.
 #[derive(Default)]
@@ -47,6 +53,9 @@ pub fn open(cx: &mut App) {
     {
         return;
     }
+    if cx.try_global::<CaptureOpening>().is_some_and(|o| o.0) {
+        return;
+    }
     let bounds = size(px(560.), px(108.));
     let options = || WindowOptions {
         titlebar: None,
@@ -58,36 +67,48 @@ pub fn open(cx: &mut App) {
         app_id: Some("quiet-capture".into()),
         ..Default::default()
     };
+    let popup = WindowOptions { window_bounds: Some(WindowBounds::centered(None, bounds, cx)), ..options() };
     // On Wayland a normal window cannot place itself, and tiling desktops
     // like Hyprland would tile it. An overlay layer, as launchers use, sits
     // centred above everything and takes the keyboard. Desktops without
     // layer shell (GNOME) get the normal popup.
     #[cfg(target_os = "linux")]
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        let overlay = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Point::default(), size: bounds })),
-            kind: WindowKind::LayerShell(layer_shell::LayerShellOptions {
-                namespace: "quiet-capture".into(),
-                layer: layer_shell::Layer::Overlay,
-                keyboard_interactivity: layer_shell::KeyboardInteractivity::Exclusive,
-                ..Default::default()
-            }),
-            ..options()
-        };
-        if let Ok(handle) = open_capture(overlay, cx) {
+    let overlay = std::env::var_os("WAYLAND_DISPLAY").is_some().then(|| WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Point::default(), size: bounds })),
+        kind: WindowKind::LayerShell(layer_shell::LayerShellOptions {
+            namespace: "quiet-capture".into(),
+            layer: layer_shell::Layer::Overlay,
+            keyboard_interactivity: layer_shell::KeyboardInteractivity::Exclusive,
+            ..Default::default()
+        }),
+        ..options()
+    });
+    cx.set_global(CaptureOpening(true));
+    cx.spawn(async move |cx| {
+        #[cfg(target_os = "linux")]
+        if let Some(overlay) = overlay
+            && let Ok(handle) = open_capture(overlay, cx).await
+        {
             // The overlay asks for the keyboard itself (Exclusive above).
-            cx.set_global(CaptureWindow(Some(handle)));
+            cx.update(|cx| {
+                cx.set_global(CaptureOpening(false));
+                cx.set_global(CaptureWindow(Some(handle)));
+            });
             return;
         }
-    }
-    let popup = WindowOptions { window_bounds: Some(WindowBounds::centered(bounds, cx)), ..options() };
-    match open_capture(popup, cx) {
-        Ok(handle) => {
-            cx.set_global(CaptureWindow(Some(handle)));
-            take_keyboard(handle, cx);
-        }
-        Err(err) => data::log_error(&err),
-    }
+        let opened = open_capture(popup, cx).await;
+        cx.update(|cx| {
+            cx.set_global(CaptureOpening(false));
+            match opened {
+                Ok(handle) => {
+                    cx.set_global(CaptureWindow(Some(handle)));
+                    take_keyboard(handle, cx);
+                }
+                Err(err) => data::log_error(&err),
+            }
+        });
+    })
+    .detach();
 }
 
 /// A new window does not get the keyboard by itself. Windows only lets the
@@ -101,16 +122,18 @@ fn take_keyboard(handle: AnyWindowHandle, cx: &mut App) {
     handle.update(cx, |_, window, _| window.activate_window()).ok();
 }
 
-fn open_capture(options: WindowOptions, cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
-    let opened = gpui_kit::open_window(options, cx, |window, cx| {
-        Theme::sync_system_appearance(Some(window), cx);
-        window.on_window_should_close(cx, |_, cx| {
-            cx.set_global(CaptureWindow(None));
-            true
-        });
-        cx.new(|cx| CaptureView::new(window, cx))
+async fn open_capture(options: WindowOptions, cx: &mut AsyncApp) -> anyhow::Result<AnyWindowHandle> {
+    let opened = cx.update(|cx| {
+        gpui_kit::open_window(options, cx, |window, cx| {
+            Theme::sync_system_appearance(Some(window), cx);
+            window.on_window_should_close(cx, |_, cx| {
+                cx.set_global(CaptureWindow(None));
+                true
+            });
+            cx.new(|cx| CaptureView::new(window, cx))
+        })
     });
-    Ok(opened?.0)
+    Ok(opened.await?.0)
 }
 
 fn close(window: &mut Window, cx: &mut App) {
