@@ -53,13 +53,13 @@ mod imp {
 
             let (open_id, quit_id) = (open.id().clone(), quit.id().clone());
             let tx = sender.clone();
-            MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
                 if event.id == open_id {
                     tx.try_send(SystemEvent::Open).ok();
                 } else if event.id == quit_id {
                     tx.try_send(SystemEvent::Quit).ok();
                 }
-            }));
+            })));
             let tx = sender.clone();
             TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
                 if let TrayIconEvent::Click {
@@ -124,7 +124,7 @@ mod imp {
                 .map(|size| {
                     // RGBA to ARGB, which StatusNotifierItem expects.
                     let mut data = crate::icon::rgba(size);
-                    data.chunks_exact_mut(4).for_each(|px| px.rotate_right(1));
+                    data.as_chunks_mut::<4>().0.iter_mut().for_each(|px| px.rotate_right(1));
                     ksni::Icon { width: size as i32, height: size as i32, data }
                 })
                 .collect()

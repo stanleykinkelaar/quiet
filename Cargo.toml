@@ -10,47 +10,50 @@ description = "A calm to-do app"
 publish = false
 
 [dependencies]
-# gpui-kit is Longbridge's umbrella crate that ships gpui-component.
-# It pins the exact GPUI snapshot (gpui-pre =0.3.12) that 0.9.1 was built
-# against, so both are pinned here together.
-gpui-kit = "=0.9.1"
+# gpui-kit is Longbridge's umbrella crate that ships gpui-component and
+# re-exports GPUI. From 1.0 its API follows semver; GPUI upgrades come
+# only in minor releases.
+gpui-kit = "1.0.0"
 anyhow = "1"
 quiet-store = { path = "store" }
 chrono = "0.4"
 async-channel = "2"
-auto-launch = "0.6.0"
-notify-rust = "4.18.2"
+auto-launch = "0.6.1"
+notify-rust = "4.19.0"
 ureq = "3"
-sha2 = "0.10"
+sha2 = "0.11"
 serde_json = "1"
 
 [build-dependencies]
 embed-resource = "3"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-tray-icon = "0.26.1"
-global-hotkey = "0.9.0"
+tray-icon = "0.28.0"
+global-hotkey = "0.11.0"
 
 [target.'cfg(windows)'.dependencies]
-windows-registry = "0.6"
+windows-registry = "0.101"
 image = { version = "0.25", default-features = false, features = ["png"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
 
 # StatusNotifierItem over D-Bus, without GTK. Waybar, KDE and most panels show it.
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni = { version = "0.3.7", default-features = false, features = ["blocking", "async-io"] }
+ksni = { version = "0.3.9", default-features = false, features = ["blocking", "async-io"] }
 
 [profile.dev]
 debug = "limited"
 
 # GPUI renders noticeably faster with these optimised even in debug builds.
 [profile.dev.package]
-gpui-pre = { opt-level = 3 }
-gpui-pre-platform = { opt-level = 3 }
-gpui-pre-windows = { opt-level = 3 }
+gpui = { opt-level = 3 }
+gpui_platform = { opt-level = 3 }
+gpui_platform_linux = { opt-level = 3 }
+gpui_platform_macos = { opt-level = 3 }
+gpui_platform_windows = { opt-level = 3 }
+gpui_renderer_wgpu = { opt-level = 3 }
 taffy = { opt-level = 3 }
 resvg = { opt-level = 3 }
-rustybuzz = { opt-level = 3 }
+harfrust = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 
 [profile.release]

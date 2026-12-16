@@ -22,14 +22,22 @@ actions!(quiet_app, [Quit]);
 struct MainWindow(Option<AnyWindowHandle>);
 impl Global for MainWindow {}
 
+/// Set while the main window is opening. GPUI opens windows
+/// asynchronously, so a second request in that time would open a second one.
+struct MainOpening(bool);
+impl Global for MainOpening {}
+
 pub fn open_main(cx: &mut App) {
     if let Some(handle) = cx.global::<MainWindow>().0
         && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
     {
         return;
     }
+    if cx.try_global::<MainOpening>().is_some_and(|o| o.0) {
+        return;
+    }
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(size(px(920.), px(680.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(920.), px(680.)), cx)),
         titlebar: Some(TitlebarOptions { title: Some("Quiet".into()), ..Default::default() }),
         // Small enough to sit beside other windows; below 640px wide the
         // layout folds into its compact form (see ui::Layout).
@@ -50,10 +58,18 @@ pub fn open_main(cx: &mut App) {
         Theme::sync_system_appearance(Some(window), cx);
         cx.new(|cx| MainView::new(window, cx))
     });
-    match opened {
-        Ok((handle, _)) => cx.global_mut::<MainWindow>().0 = Some(handle),
-        Err(err) => data::log_error(&err),
-    }
+    cx.set_global(MainOpening(true));
+    cx.spawn(async move |cx| {
+        let opened = opened.await;
+        cx.update(|cx| {
+            cx.set_global(MainOpening(false));
+            match opened {
+                Ok((handle, _)) => cx.global_mut::<MainWindow>().0 = Some(handle),
+                Err(err) => data::log_error(&err),
+            }
+        });
+    })
+    .detach();
 }
 
 struct SystemGlobal(system::System);
