@@ -124,7 +124,7 @@ mod imp {
                 .map(|size| {
                     // RGBA to ARGB, which StatusNotifierItem expects.
                     let mut data = crate::icon::rgba(size);
-                    data.chunks_exact_mut(4).for_each(|px| px.rotate_right(1));
+                    data.as_chunks_mut::<4>().0.iter_mut().for_each(|px| px.rotate_right(1));
                     ksni::Icon { width: size as i32, height: size as i32, data }
                 })
                 .collect()
