@@ -1107,9 +1107,14 @@ impl Layout {
     }
 }
 
+/// Below this window height the key hints give their line to the list.
+const HINTS_MIN_HEIGHT: Pixels = px(520.);
+
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = Layout::for_width(window.viewport_size().width);
+        let viewport = window.viewport_size();
+        let layout = Layout::for_width(viewport.width);
+        let show_hints = viewport.height >= HINTS_MIN_HEIGHT;
         self.layout = layout;
         let compact = layout == Layout::Compact;
         let (id, column) = match self.screen {
@@ -1161,7 +1166,7 @@ impl Render for MainView {
                         .child(self.render_header(cx))
                         .when(show_add, |this| this.child(Input::new(&self.add_input).large()))
                         .child(body)
-                        .child(self.render_hints(cx)),
+                        .when(show_hints, |this| this.child(self.render_hints(cx))),
                 ),
             )
     }
