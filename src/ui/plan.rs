@@ -21,8 +21,8 @@ pub fn open(window: &mut Window, cx: &mut App) {
     data::change(cx, |s| s.mark_planned(today));
     let planner = cx.new(Planner::new);
     let focus = planner.read(cx).focus.clone();
-    window.open_dialog(cx, move |dialog, window, _| {
-        dialog.title("Plan today").w(style::dialog_width(560., window)).child(planner.clone())
+    window.open_dialog(cx, move |dialog, _, _| {
+        dialog.title("Plan today").w(px(560.)).child(planner.clone())
     });
     window.focus(&focus, cx);
 }

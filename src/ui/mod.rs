@@ -1,5 +1,6 @@
 //! The main window: a narrow sidebar and one screen at a time.
 
+mod body;
 mod done;
 mod editor;
 mod plan;
@@ -21,6 +22,7 @@ use gpui_kit::*;
 use quiet_store::{Project, ProjectId, Task, TaskId};
 
 use crate::data;
+use body::Column;
 
 actions!(
     quiet,
@@ -167,6 +169,8 @@ pub struct MainView {
     export_note: Option<SharedString>,
     autostart: bool,
     scroll: ScrollHandle,
+    /// A selectable row to bring into view when the screen next draws.
+    reveal: Option<usize>,
     /// Set at the start of every render from the window width.
     layout: Layout,
     _subscriptions: Vec<Subscription>,
@@ -221,6 +225,7 @@ impl MainView {
             export_note: None,
             autostart: crate::platform::autostart::is_enabled(),
             scroll: ScrollHandle::new(),
+            reveal: None,
             _subscriptions: subscriptions,
         };
         view.reload(cx);
@@ -250,7 +255,7 @@ impl MainView {
                 Screen::Settings | Screen::Done => "".into(),
             };
             self.add_input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
-            self.scroll.scroll_to_item(0);
+            self.scroll_to_top();
         }
         window.focus(&self.focus, cx);
     }
@@ -333,7 +338,7 @@ impl MainView {
         if self.screen == Screen::Projects {
             if index < self.project_list.len() {
                 self.project_selected = index;
-                self.scroll.scroll_to_item(index);
+                self.reveal_row(index);
                 cx.notify();
             }
             return;
@@ -342,7 +347,7 @@ impl MainView {
         if let Some(&id) = ids.get(index) {
             self.selected = Some(id);
             self.selected_index = index;
-            self.scroll.scroll_to_item(index);
+            self.reveal_row(index);
             cx.notify();
         }
     }
@@ -499,7 +504,7 @@ impl MainView {
         let target = index.saturating_add_signed(delta).min(self.open.len().saturating_sub(1));
         if target != index {
             data::change(cx, |s| s.move_in_today(id, target));
-            self.scroll.scroll_to_item(target);
+            self.reveal_row(target);
         }
     }
 
@@ -677,10 +682,12 @@ impl MainView {
         };
 
         h_flex()
+            .flex_wrap()
             .items_end()
             .justify_between()
-            .gap_3()
-            .child(left.flex_1().min_w_0())
+            .gap_x_3()
+            .gap_y_2()
+            .child(left.flex_1().min_w(style::WRAP_BELOW))
             .children(right.map(|right| div().flex_none().child(right)))
     }
 
@@ -783,7 +790,10 @@ impl MainView {
                     .text_color(cx.theme().foreground.opacity(0.8))
                     .child(div().size(px(7.)).rounded_full().bg(color))
                     // Narrow: the coloured dot alone, so the title keeps its room.
-                    .when(self.layout == Layout::Regular, |this| this.child(project.name.clone()))
+                    // Wide: a long name stops at a set width, for the same reason.
+                    .when(self.layout == Layout::Regular, |this| {
+                        this.max_w(px(180.)).child(div().min_w_0().truncate().child(project.name.clone()))
+                    })
             });
 
         // The first open task on Today is the one to do now, so starting
@@ -821,22 +831,25 @@ impl MainView {
                 (false, true) => "In Today. Click or T to take out",
                 (false, false) => "Add to Today (T)",
             };
-            Button::new(("today", id as u64))
+            // Lit when the task is in Today and this is another screen.
+            let lit = task.in_today && !on_today_screen;
+            let button = Button::new(("today", id as u64))
                 .ghost()
                 .small()
-                .icon(Icon::new(IconName::Sun).when(task.in_today && !on_today_screen, |i| {
-                    i.text_color(cx.theme().foreground)
-                }))
+                .icon(Icon::new(IconName::Sun).when(lit, |i| i.text_color(cx.theme().foreground)))
                 .tooltip(tooltip)
-                .when(!task.in_today || on_today_screen, |b| b.opacity(0.).group_hover("row", |s| s.opacity(1.)))
-                .when(task.in_today && !on_today_screen, |b| b.opacity(0.9))
                 .on_click({
                     let in_today = task.in_today;
                     cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
                         data::change(cx, |s| s.set_in_today(id, !in_today));
                     })
-                })
+                });
+            if lit {
+                button.opacity(0.9).into_any_element()
+            } else {
+                on_row_hover(("today-slot", id as u64), button, self.layout)
+            }
         });
 
         let keep = (self.screen == Screen::Today && task.carried && !done).then(|| {
@@ -852,32 +865,38 @@ impl MainView {
         });
 
         let next_toggle = (in_project && !done).then(|| {
-            Button::new(("next", id as u64))
+            let button = Button::new(("next", id as u64))
                 .ghost()
                 .small()
                 .icon(if task.is_next_action { IconName::StarFill } else { IconName::Star })
                 .tooltip(if task.is_next_action { "Next action. Click or A to clear" } else { "Make this the next action (A)" })
-                .when(!task.is_next_action, |b| b.opacity(0.).group_hover("row", |s| s.opacity(1.)))
                 .on_click({
                     let next = task.is_next_action;
                     cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
                         data::change(cx, |s| s.set_next_action(id, !next));
                     })
-                })
+                });
+            if task.is_next_action {
+                button.into_any_element()
+            } else {
+                on_row_hover(("next-slot", id as u64), button, self.layout)
+            }
         });
 
-        let delete = Button::new(("delete", id as u64))
-            .ghost()
-            .small()
-            .icon(IconName::Delete)
-            .tooltip("Delete")
-            .opacity(0.)
-            .group_hover("row", |s| s.opacity(1.))
-            .on_click(cx.listener(move |_, _, window, cx| {
-                cx.stop_propagation();
-                delete_task(id, window, cx);
-            }));
+        let delete = on_row_hover(
+            ("delete-slot", id as u64),
+            Button::new(("delete", id as u64))
+                .ghost()
+                .small()
+                .icon(IconName::Delete)
+                .tooltip("Delete")
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    cx.stop_propagation();
+                    delete_task(id, window, cx);
+                })),
+            self.layout,
+        );
 
         h_flex()
             .id(("task", id as u64))
@@ -935,86 +954,74 @@ impl MainView {
             .into_any_element()
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut rows: Vec<AnyElement> = Vec::new();
+    fn render_list(&self, cx: &mut Context<Self>) -> Column {
+        let subtle = style::subtle(cx);
         let on_today = self.screen == Screen::Today;
+        let mut column = Column::default();
+        if on_today && !self.planned_today {
+            column.push(self.render_plan_nudge(cx));
+        }
         for (index, task) in self.open.iter().enumerate() {
             let first_carried = on_today && task.carried && !self.open[..index].iter().any(|t| t.carried);
             if first_carried {
-                rows.push(self.render_carried_header(cx));
+                column.push(self.render_carried_header(cx));
             }
             let first_in_project = self.screen == Screen::Inbox
                 && task.project_id.is_some()
                 && !self.open[..index].iter().any(|t| t.project_id.is_some());
             if first_in_project {
-                rows.push(
+                column.push(
                     div()
                         .pt_6()
                         .pb_1()
                         .px_3()
                         .text_sm()
-                        .text_color(style::subtle(cx))
-                        .child("In projects. T picks one for today, A makes it the next action.")
-                        .into_any_element(),
+                        .text_color(subtle)
+                        .child("In projects. T picks one for today, A makes it the next action."),
                 );
             }
-            rows.push(self.render_row(task, index, cx));
+            column.push_row(self.render_row(task, index, cx));
         }
-        let empty = self.open.is_empty();
-        let over_limit = self.screen == Screen::Today && self.open.len() > TODAY_SOFT_LIMIT;
-
-        v_flex()
-            .id("list")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .gap_1()
-            .when(on_today && !self.planned_today, |this| this.child(self.render_plan_nudge(cx)))
-            .children(rows)
-            .when(empty, |this| {
-                let text = match self.screen {
-                    Screen::Today => "Nothing picked for today yet. Press N to add something, or pick from the Inbox or a project with T.",
-                    Screen::Inbox => "Inbox is empty. Capture anything with Ctrl+Alt+Space.",
-                    _ => "No open tasks here. Press N to add one.",
-                };
-                this.child(div().py_6().px_3().text_color(style::subtle(cx)).child(text))
-            })
-            .when(over_limit, |this| {
-                this.child(
-                    div()
-                        .px_3()
-                        .pt_3()
-                        .text_sm()
-                        .text_color(style::subtle(cx))
-                        .child("That is more than five. It is fine, and you can always move some back with T."),
-                )
-            })
-            .when(on_today && self.inbox_unsorted >= INBOX_NUDGE, |this| {
-                this.child(
-                    div()
-                        .id("inbox-nudge")
-                        .px_3()
-                        .pt_3()
-                        .text_sm()
-                        .text_color(style::subtle(cx))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(cx.theme().foreground))
-                        .child(format!("{} things in your Inbox. Sort them? (S)", self.inbox_unsorted))
-                        .on_click(cx.listener(|_, _, window, cx| sort::open(window, cx))),
-                )
-            })
-            .when(!self.done_today.is_empty(), |this| {
-                let offset = self.open.len();
-                let done_rows: Vec<AnyElement> = self
-                    .done_today
-                    .iter()
-                    .enumerate()
-                    .map(|(i, task)| self.render_row(task, offset + i, cx))
-                    .collect();
-                this.child(div().pt_6().pb_1().px_3().text_sm().text_color(style::subtle(cx)).child("Done today"))
-                    .children(done_rows)
-            })
+        if self.open.is_empty() {
+            let text = match self.screen {
+                Screen::Today => "Nothing picked for today yet. Press N to add something, or pick from the Inbox or a project with T.",
+                Screen::Inbox => "Inbox is empty. Capture anything with Ctrl+Alt+Space.",
+                _ => "No open tasks here. Press N to add one.",
+            };
+            column.push(div().py_6().px_3().text_color(subtle).child(text));
+        }
+        if on_today && self.open.len() > TODAY_SOFT_LIMIT {
+            column.push(
+                div()
+                    .px_3()
+                    .pt_3()
+                    .text_sm()
+                    .text_color(subtle)
+                    .child("That is more than five. It is fine, and you can always move some back with T."),
+            );
+        }
+        if on_today && self.inbox_unsorted >= INBOX_NUDGE {
+            column.push(
+                div()
+                    .id("inbox-nudge")
+                    .px_3()
+                    .pt_3()
+                    .text_sm()
+                    .text_color(subtle)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(cx.theme().foreground))
+                    .child(format!("{} things in your Inbox. Sort them? (S)", self.inbox_unsorted))
+                    .on_click(cx.listener(|_, _, window, cx| sort::open(window, cx))),
+            );
+        }
+        if !self.done_today.is_empty() {
+            column.push(div().pt_6().pb_1().px_3().text_sm().text_color(subtle).child("Done today"));
+            let offset = self.open.len();
+            for (i, task) in self.done_today.iter().enumerate() {
+                column.push_row(self.render_row(task, offset + i, cx));
+            }
+        }
+        column
     }
 }
 
@@ -1043,12 +1050,17 @@ impl MainView {
     /// and two ways to decide about all of them at once.
     fn render_carried_header(&self, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
+            .flex_wrap()
+            .justify_between()
+            .gap_x_3()
+            .gap_y_1()
             .pt_6()
             .pb_1()
             .px_3()
-            .justify_between()
             .child(
                 div()
+                    .flex_1()
+                    .min_w(style::WRAP_BELOW)
                     .text_sm()
                     .text_color(style::subtle(cx))
                     .child("From earlier. Keep them for today, or send them back with T."),
@@ -1095,17 +1107,23 @@ impl Layout {
     }
 }
 
+/// Below this window height the key hints give their line to the list.
+const HINTS_MIN_HEIGHT: Pixels = px(520.);
+
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = Layout::for_width(window.viewport_size().width);
+        let viewport = window.viewport_size();
+        let layout = Layout::for_width(viewport.width);
+        let show_hints = viewport.height >= HINTS_MIN_HEIGHT;
         self.layout = layout;
         let compact = layout == Layout::Compact;
-        let body = match self.screen {
-            Screen::Projects => self.render_projects(cx).into_any_element(),
-            Screen::Settings => self.render_settings(cx).into_any_element(),
-            Screen::Done => self.render_done(cx).into_any_element(),
-            _ => self.render_list(cx).into_any_element(),
+        let (id, column) = match self.screen {
+            Screen::Projects => ("projects", self.render_projects(cx)),
+            Screen::Settings => ("settings", Column::content(self.render_settings(cx))),
+            Screen::Done => ("done", self.render_done(cx)),
+            _ => ("list", self.render_list(cx)),
         };
+        let body = self.render_body(id, column);
         let show_add = !matches!(self.screen, Screen::Settings | Screen::Done);
         h_flex()
             .size_full()
@@ -1148,7 +1166,7 @@ impl Render for MainView {
                         .child(self.render_header(cx))
                         .when(show_add, |this| this.child(Input::new(&self.add_input).large()))
                         .child(body)
-                        .child(self.render_hints(cx)),
+                        .when(show_hints, |this| this.child(self.render_hints(cx))),
                 ),
             )
     }
@@ -1183,6 +1201,22 @@ impl MainView {
                     .child(div().font_semibold().child(*key))
                     .child(*label)
             }))
+    }
+}
+
+/// A row button that only shows while its row is hovered. In a wide window
+/// it keeps its place, so the title never shifts. In a narrow one it takes no
+/// room until then, so the title gets that room.
+fn on_row_hover(id: impl Into<ElementId>, button: Button, layout: Layout) -> AnyElement {
+    match layout {
+        Layout::Regular => button.opacity(0.).group_hover("row", |s| s.opacity(1.)).into_any_element(),
+        Layout::Compact => div()
+            .id(id)
+            .flex_none()
+            .hidden()
+            .group_hover("row", |s| s.flex())
+            .child(button)
+            .into_any_element(),
     }
 }
 
