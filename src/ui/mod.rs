@@ -1,5 +1,6 @@
 //! The main window: a narrow sidebar and one screen at a time.
 
+mod body;
 mod done;
 mod editor;
 mod plan;
@@ -21,6 +22,7 @@ use gpui_kit::*;
 use quiet_store::{Project, ProjectId, Task, TaskId};
 
 use crate::data;
+use body::Column;
 
 actions!(
     quiet,
@@ -167,6 +169,8 @@ pub struct MainView {
     export_note: Option<SharedString>,
     autostart: bool,
     scroll: ScrollHandle,
+    /// A selectable row to bring into view when the screen next draws.
+    reveal: Option<usize>,
     /// Set at the start of every render from the window width.
     layout: Layout,
     _subscriptions: Vec<Subscription>,
@@ -221,6 +225,7 @@ impl MainView {
             export_note: None,
             autostart: crate::platform::autostart::is_enabled(),
             scroll: ScrollHandle::new(),
+            reveal: None,
             _subscriptions: subscriptions,
         };
         view.reload(cx);
@@ -250,7 +255,7 @@ impl MainView {
                 Screen::Settings | Screen::Done => "".into(),
             };
             self.add_input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
-            self.scroll.scroll_to_item(0);
+            self.scroll_to_top();
         }
         window.focus(&self.focus, cx);
     }
@@ -333,7 +338,7 @@ impl MainView {
         if self.screen == Screen::Projects {
             if index < self.project_list.len() {
                 self.project_selected = index;
-                self.scroll.scroll_to_item(index);
+                self.reveal_row(index);
                 cx.notify();
             }
             return;
@@ -342,7 +347,7 @@ impl MainView {
         if let Some(&id) = ids.get(index) {
             self.selected = Some(id);
             self.selected_index = index;
-            self.scroll.scroll_to_item(index);
+            self.reveal_row(index);
             cx.notify();
         }
     }
@@ -499,7 +504,7 @@ impl MainView {
         let target = index.saturating_add_signed(delta).min(self.open.len().saturating_sub(1));
         if target != index {
             data::change(cx, |s| s.move_in_today(id, target));
-            self.scroll.scroll_to_item(target);
+            self.reveal_row(target);
         }
     }
 
@@ -935,86 +940,74 @@ impl MainView {
             .into_any_element()
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut rows: Vec<AnyElement> = Vec::new();
+    fn render_list(&self, cx: &mut Context<Self>) -> Column {
+        let subtle = style::subtle(cx);
         let on_today = self.screen == Screen::Today;
+        let mut column = Column::default();
+        if on_today && !self.planned_today {
+            column.push(self.render_plan_nudge(cx));
+        }
         for (index, task) in self.open.iter().enumerate() {
             let first_carried = on_today && task.carried && !self.open[..index].iter().any(|t| t.carried);
             if first_carried {
-                rows.push(self.render_carried_header(cx));
+                column.push(self.render_carried_header(cx));
             }
             let first_in_project = self.screen == Screen::Inbox
                 && task.project_id.is_some()
                 && !self.open[..index].iter().any(|t| t.project_id.is_some());
             if first_in_project {
-                rows.push(
+                column.push(
                     div()
                         .pt_6()
                         .pb_1()
                         .px_3()
                         .text_sm()
-                        .text_color(style::subtle(cx))
-                        .child("In projects. T picks one for today, A makes it the next action.")
-                        .into_any_element(),
+                        .text_color(subtle)
+                        .child("In projects. T picks one for today, A makes it the next action."),
                 );
             }
-            rows.push(self.render_row(task, index, cx));
+            column.push_row(self.render_row(task, index, cx));
         }
-        let empty = self.open.is_empty();
-        let over_limit = self.screen == Screen::Today && self.open.len() > TODAY_SOFT_LIMIT;
-
-        v_flex()
-            .id("list")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .gap_1()
-            .when(on_today && !self.planned_today, |this| this.child(self.render_plan_nudge(cx)))
-            .children(rows)
-            .when(empty, |this| {
-                let text = match self.screen {
-                    Screen::Today => "Nothing picked for today yet. Press N to add something, or pick from the Inbox or a project with T.",
-                    Screen::Inbox => "Inbox is empty. Capture anything with Ctrl+Alt+Space.",
-                    _ => "No open tasks here. Press N to add one.",
-                };
-                this.child(div().py_6().px_3().text_color(style::subtle(cx)).child(text))
-            })
-            .when(over_limit, |this| {
-                this.child(
-                    div()
-                        .px_3()
-                        .pt_3()
-                        .text_sm()
-                        .text_color(style::subtle(cx))
-                        .child("That is more than five. It is fine, and you can always move some back with T."),
-                )
-            })
-            .when(on_today && self.inbox_unsorted >= INBOX_NUDGE, |this| {
-                this.child(
-                    div()
-                        .id("inbox-nudge")
-                        .px_3()
-                        .pt_3()
-                        .text_sm()
-                        .text_color(style::subtle(cx))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(cx.theme().foreground))
-                        .child(format!("{} things in your Inbox. Sort them? (S)", self.inbox_unsorted))
-                        .on_click(cx.listener(|_, _, window, cx| sort::open(window, cx))),
-                )
-            })
-            .when(!self.done_today.is_empty(), |this| {
-                let offset = self.open.len();
-                let done_rows: Vec<AnyElement> = self
-                    .done_today
-                    .iter()
-                    .enumerate()
-                    .map(|(i, task)| self.render_row(task, offset + i, cx))
-                    .collect();
-                this.child(div().pt_6().pb_1().px_3().text_sm().text_color(style::subtle(cx)).child("Done today"))
-                    .children(done_rows)
-            })
+        if self.open.is_empty() {
+            let text = match self.screen {
+                Screen::Today => "Nothing picked for today yet. Press N to add something, or pick from the Inbox or a project with T.",
+                Screen::Inbox => "Inbox is empty. Capture anything with Ctrl+Alt+Space.",
+                _ => "No open tasks here. Press N to add one.",
+            };
+            column.push(div().py_6().px_3().text_color(subtle).child(text));
+        }
+        if on_today && self.open.len() > TODAY_SOFT_LIMIT {
+            column.push(
+                div()
+                    .px_3()
+                    .pt_3()
+                    .text_sm()
+                    .text_color(subtle)
+                    .child("That is more than five. It is fine, and you can always move some back with T."),
+            );
+        }
+        if on_today && self.inbox_unsorted >= INBOX_NUDGE {
+            column.push(
+                div()
+                    .id("inbox-nudge")
+                    .px_3()
+                    .pt_3()
+                    .text_sm()
+                    .text_color(subtle)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(cx.theme().foreground))
+                    .child(format!("{} things in your Inbox. Sort them? (S)", self.inbox_unsorted))
+                    .on_click(cx.listener(|_, _, window, cx| sort::open(window, cx))),
+            );
+        }
+        if !self.done_today.is_empty() {
+            column.push(div().pt_6().pb_1().px_3().text_sm().text_color(subtle).child("Done today"));
+            let offset = self.open.len();
+            for (i, task) in self.done_today.iter().enumerate() {
+                column.push_row(self.render_row(task, offset + i, cx));
+            }
+        }
+        column
     }
 }
 
@@ -1100,12 +1093,13 @@ impl Render for MainView {
         let layout = Layout::for_width(window.viewport_size().width);
         self.layout = layout;
         let compact = layout == Layout::Compact;
-        let body = match self.screen {
-            Screen::Projects => self.render_projects(cx).into_any_element(),
-            Screen::Settings => self.render_settings(cx).into_any_element(),
-            Screen::Done => self.render_done(cx).into_any_element(),
-            _ => self.render_list(cx).into_any_element(),
+        let (id, column) = match self.screen {
+            Screen::Projects => ("projects", self.render_projects(cx)),
+            Screen::Settings => ("settings", Column::content(self.render_settings(cx))),
+            Screen::Done => ("done", self.render_done(cx)),
+            _ => ("list", self.render_list(cx)),
         };
+        let body = self.render_body(id, column);
         let show_add = !matches!(self.screen, Screen::Settings | Screen::Done);
         h_flex()
             .size_full()
