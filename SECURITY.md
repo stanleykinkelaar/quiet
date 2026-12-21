@@ -17,3 +17,11 @@ Include what you found, how to reproduce it, and which version and system you us
 ## Supported versions
 
 Only the latest release gets fixes. Quiet updates itself, so most people already run it.
+
+## Verifying a download
+
+Every release file is listed in the release's `SHA256SUMS`, which the install scripts and the updater check before installing. From v0.7.4 on, each file also has a build provenance attestation: a signed record, kept by GitHub, of the workflow and commit that built it. With the [GitHub CLI](https://cli.github.com) you can check one yourself:
+
+```sh
+gh attestation verify Quiet-macos.zip --repo stanleykinkelaar/quiet
+```
