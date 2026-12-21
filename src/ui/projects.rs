@@ -73,12 +73,12 @@ pub fn open_editor(project: &Project, window: &mut Window, cx: &mut App) {
     let editor = cx.new(|cx| ProjectEditor::new(project, window, cx));
     let name = editor.read(cx).name.clone();
     let archived = project.archived;
-    window.open_dialog(cx, move |dialog, window, _| {
+    window.open_dialog(cx, move |dialog, _, _| {
         let save = editor.clone();
         let archive = editor.clone();
         dialog
             .title("Edit project")
-            .w(style::dialog_width(460., window))
+            .w(px(460.))
             .child(editor.clone())
             .on_ok({
                 let editor = editor.clone();

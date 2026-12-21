@@ -15,12 +15,12 @@ use crate::data;
 pub fn open(task: &Task, window: &mut Window, cx: &mut App) {
     let editor = cx.new(|cx| TaskEditor::new(task, window, cx));
     let title = editor.read(cx).title.clone();
-    window.open_dialog(cx, move |dialog, window, _| {
+    window.open_dialog(cx, move |dialog, _, _| {
         let save = editor.clone();
         let delete = editor.clone();
         dialog
             .title("Edit task")
-            .w(super::style::dialog_width(540., window))
+            .w(px(540.))
             .child(editor.clone())
             .on_ok({
                 let editor = editor.clone();
