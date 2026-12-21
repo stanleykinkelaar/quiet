@@ -43,6 +43,10 @@ pub fn dialog_width(preferred: f32, window: &Window) -> Pixels {
     px(preferred.min(room).max(280.))
 }
 
+/// Text next to buttons keeps at least this much width. In a narrower
+/// window the buttons move to the line below instead of squeezing the text.
+pub const WRAP_BELOW: Pixels = px(200.);
+
 pub fn subtle(cx: &App) -> Hsla {
     cx.theme().muted_foreground
 }

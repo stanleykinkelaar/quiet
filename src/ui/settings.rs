@@ -127,6 +127,7 @@ impl MainView {
             .gap_3()
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(Button::new("export").label("Export tasks").on_click(cx.listener(|this, _, _, cx| {
                         this.export_note = Some(match data::export(cx) {

@@ -682,10 +682,12 @@ impl MainView {
         };
 
         h_flex()
+            .flex_wrap()
             .items_end()
             .justify_between()
-            .gap_3()
-            .child(left.flex_1().min_w_0())
+            .gap_x_3()
+            .gap_y_2()
+            .child(left.flex_1().min_w(style::WRAP_BELOW))
             .children(right.map(|right| div().flex_none().child(right)))
     }
 
@@ -788,7 +790,10 @@ impl MainView {
                     .text_color(cx.theme().foreground.opacity(0.8))
                     .child(div().size(px(7.)).rounded_full().bg(color))
                     // Narrow: the coloured dot alone, so the title keeps its room.
-                    .when(self.layout == Layout::Regular, |this| this.child(project.name.clone()))
+                    // Wide: a long name stops at a set width, for the same reason.
+                    .when(self.layout == Layout::Regular, |this| {
+                        this.max_w(px(180.)).child(div().min_w_0().truncate().child(project.name.clone()))
+                    })
             });
 
         // The first open task on Today is the one to do now, so starting
@@ -826,22 +831,25 @@ impl MainView {
                 (false, true) => "In Today. Click or T to take out",
                 (false, false) => "Add to Today (T)",
             };
-            Button::new(("today", id as u64))
+            // Lit when the task is in Today and this is another screen.
+            let lit = task.in_today && !on_today_screen;
+            let button = Button::new(("today", id as u64))
                 .ghost()
                 .small()
-                .icon(Icon::new(IconName::Sun).when(task.in_today && !on_today_screen, |i| {
-                    i.text_color(cx.theme().foreground)
-                }))
+                .icon(Icon::new(IconName::Sun).when(lit, |i| i.text_color(cx.theme().foreground)))
                 .tooltip(tooltip)
-                .when(!task.in_today || on_today_screen, |b| b.opacity(0.).group_hover("row", |s| s.opacity(1.)))
-                .when(task.in_today && !on_today_screen, |b| b.opacity(0.9))
                 .on_click({
                     let in_today = task.in_today;
                     cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
                         data::change(cx, |s| s.set_in_today(id, !in_today));
                     })
-                })
+                });
+            if lit {
+                button.opacity(0.9).into_any_element()
+            } else {
+                on_row_hover(("today-slot", id as u64), button, self.layout)
+            }
         });
 
         let keep = (self.screen == Screen::Today && task.carried && !done).then(|| {
@@ -857,32 +865,38 @@ impl MainView {
         });
 
         let next_toggle = (in_project && !done).then(|| {
-            Button::new(("next", id as u64))
+            let button = Button::new(("next", id as u64))
                 .ghost()
                 .small()
                 .icon(if task.is_next_action { IconName::StarFill } else { IconName::Star })
                 .tooltip(if task.is_next_action { "Next action. Click or A to clear" } else { "Make this the next action (A)" })
-                .when(!task.is_next_action, |b| b.opacity(0.).group_hover("row", |s| s.opacity(1.)))
                 .on_click({
                     let next = task.is_next_action;
                     cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
                         data::change(cx, |s| s.set_next_action(id, !next));
                     })
-                })
+                });
+            if task.is_next_action {
+                button.into_any_element()
+            } else {
+                on_row_hover(("next-slot", id as u64), button, self.layout)
+            }
         });
 
-        let delete = Button::new(("delete", id as u64))
-            .ghost()
-            .small()
-            .icon(IconName::Delete)
-            .tooltip("Delete")
-            .opacity(0.)
-            .group_hover("row", |s| s.opacity(1.))
-            .on_click(cx.listener(move |_, _, window, cx| {
-                cx.stop_propagation();
-                delete_task(id, window, cx);
-            }));
+        let delete = on_row_hover(
+            ("delete-slot", id as u64),
+            Button::new(("delete", id as u64))
+                .ghost()
+                .small()
+                .icon(IconName::Delete)
+                .tooltip("Delete")
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    cx.stop_propagation();
+                    delete_task(id, window, cx);
+                })),
+            self.layout,
+        );
 
         h_flex()
             .id(("task", id as u64))
@@ -1036,12 +1050,17 @@ impl MainView {
     /// and two ways to decide about all of them at once.
     fn render_carried_header(&self, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
+            .flex_wrap()
+            .justify_between()
+            .gap_x_3()
+            .gap_y_1()
             .pt_6()
             .pb_1()
             .px_3()
-            .justify_between()
             .child(
                 div()
+                    .flex_1()
+                    .min_w(style::WRAP_BELOW)
                     .text_sm()
                     .text_color(style::subtle(cx))
                     .child("From earlier. Keep them for today, or send them back with T."),
@@ -1177,6 +1196,22 @@ impl MainView {
                     .child(div().font_semibold().child(*key))
                     .child(*label)
             }))
+    }
+}
+
+/// A row button that only shows while its row is hovered. In a wide window
+/// it keeps its place, so the title never shifts. In a narrow one it takes no
+/// room until then, so the title gets that room.
+fn on_row_hover(id: impl Into<ElementId>, button: Button, layout: Layout) -> AnyElement {
+    match layout {
+        Layout::Regular => button.opacity(0.).group_hover("row", |s| s.opacity(1.)).into_any_element(),
+        Layout::Compact => div()
+            .id(id)
+            .flex_none()
+            .hidden()
+            .group_hover("row", |s| s.flex())
+            .child(button)
+            .into_any_element(),
     }
 }
 

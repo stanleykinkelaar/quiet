@@ -30,7 +30,7 @@ impl MainView {
                 .when(index != self.project_selected, |this| this.hover(|s| s.bg(cx.theme().list_hover)))
                 .when(project.archived, |this| this.opacity(0.6))
                 .child(div().flex_none().size(px(12.)).rounded_full().bg(style::hex(&project.color)))
-                .child(div().text_base().child(project.name.clone()))
+                .child(div().min_w_0().truncate().text_base().child(project.name.clone()))
                 .children(next.map(|title| {
                     div().flex_1().min_w_0().truncate().text_sm().text_color(subtle).child(format!("Next: {title}"))
                 }))
