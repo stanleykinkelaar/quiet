@@ -29,6 +29,26 @@ command -v curl >/dev/null || fail "curl is required"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# Downloads a release file and checks it against the release's SHA256SUMS,
+# the same list the in-app updater checks, so a broken or swapped download
+# is never installed.
+fetch() {
+    name=$1
+    out=$2
+    curl -fL --progress-bar "$BASE/$name" -o "$out"
+    [ -f "$tmp/SHA256SUMS" ] || curl -fsSL "$BASE/SHA256SUMS" -o "$tmp/SHA256SUMS"
+    expected=$(awk -v n="$name" '$2 == n || $2 == "*" n { print $1 }' "$tmp/SHA256SUMS")
+    [ -n "$expected" ] || fail "$name is not listed in SHA256SUMS"
+    if command -v sha256sum >/dev/null; then
+        actual=$(sha256sum "$out" | cut -d' ' -f1)
+    elif command -v shasum >/dev/null; then
+        actual=$(shasum -a 256 "$out" | cut -d' ' -f1)
+    else
+        fail "sha256sum or shasum is required to check the download"
+    fi
+    [ "$actual" = "$expected" ] || fail "$name does not match its checksum; nothing was installed"
+}
+
 stop_running() {
     pkill -x quiet 2>/dev/null && sleep 1 || true
 }
@@ -43,7 +63,7 @@ install_macos() {
         return
     fi
     say "Downloading Quiet for macOS..."
-    curl -fL --progress-bar "$BASE/Quiet-macos.zip" -o "$tmp/Quiet.zip"
+    fetch Quiet-macos.zip "$tmp/Quiet.zip"
     ditto -x -k "$tmp/Quiet.zip" "$tmp"
     stop_running
     mkdir -p "$dest"
@@ -70,7 +90,7 @@ install_linux() {
         *) fail "only x86_64 Linux builds exist for now (this is $(uname -m))" ;;
     esac
     say "Downloading Quiet for Linux..."
-    curl -fL --progress-bar "$BASE/quiet-linux-x86_64.tar.gz" -o "$tmp/quiet.tar.gz"
+    fetch quiet-linux-x86_64.tar.gz "$tmp/quiet.tar.gz"
     tar -xzf "$tmp/quiet.tar.gz" -C "$tmp"
 
     mkdir -p "$bin" "$data/applications" "$data/icons"
